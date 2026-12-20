@@ -70,9 +70,9 @@ button, input { font: inherit; color: inherit; }
   border-radius: 50%;
   background: #fff;
 }
-.masthead::before { width: 26px; height: 26px; left: 6%; top: 84px; opacity: .9; }
-.masthead::after { width: 20px; height: 20px; right: 8%; top: 128px; opacity: .85; }
-.lights { display: block; width: calc(100% + 40px); height: 68px; margin: 0 -20px; }
+.masthead::before { width: 26px; height: 26px; left: 6%; bottom: 76px; opacity: .9; } /* 아래 기준: 전구와 안 겹침 */
+.masthead::after { width: 20px; height: 20px; right: 8%; bottom: 34px; opacity: .85; }
+.lights { display: block; width: calc(100% + 40px); height: auto; aspect-ratio: 400 / 64; margin: 0 -20px; }
 .logo {
   position: relative;
   z-index: 1;
@@ -320,7 +320,14 @@ button, input { font: inherit; color: inherit; }
 .poll-total { font-weight: 800; }
 .admin-options { list-style: none; margin: 0 0 10px; padding: 0; border-top: 2px dashed var(--line); }
 .admin-option { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.admin-option span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.admin-option { gap: 6px; }
+.admin-option .option-label { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.admin-option .icon-btn { width: 36px; height: 36px; font-size: 18px; }
+.icon-btn.icon-move { border-color: var(--line); color: var(--ink); font-size: 14px; }
+.icon-btn:disabled { opacity: .3; cursor: not-allowed; }
+.option-edit-form { flex: 1; display: flex; gap: 6px; align-items: center; min-width: 0; }
+.option-edit-form .input { flex: 1; min-width: 0; min-height: 40px; }
+.option-edit-form .btn { min-height: 40px; padding: 0 12px; font-size: 14px; flex: none; }
 .icon-btn {
   flex: none;
   width: 40px; height: 40px;

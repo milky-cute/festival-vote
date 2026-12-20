@@ -79,13 +79,16 @@ function errorText(code) {
 async function loadData() {
   const [polls, options, voted] = await Promise.all([
     sb.from('polls').select('id,title,is_open,created_at').order('created_at', { ascending: false }),
-    sb.from('options').select('id,poll_id,label,created_at').order('created_at', { ascending: true }),
+    // select('*') + JS 정렬: "순서" 칸이 아직 없는 DB(schema.sql 재실행 전)에서도 동작
+    sb.from('options').select('*').order('created_at', { ascending: true }),
     sb.rpc('my_voted_polls', { p_device_id: getDeviceId() }),
   ]);
   for (const r of [polls, options, voted]) if (r.error) throw new Error(r.error.message || 'network');
   state.polls = polls.data;
   state.options = new Map();
-  for (const o of options.data) {
+  const rank = o => (Number.isFinite(o.sort_order) ? o.sort_order : Infinity);
+  const sorted = [...options.data].sort((a, b) => rank(a) - rank(b) || String(a.created_at).localeCompare(String(b.created_at)));
+  for (const o of sorted) {
     if (!state.options.has(o.poll_id)) state.options.set(o.poll_id, []);
     state.options.get(o.poll_id).push(o);
   }
@@ -548,14 +551,8 @@ function adminPanel(poll, total) {
     el('span', { className: 'poll-total num', textContent: `총 ${total}표` }),
   ]);
 
-  const options = el('ul', { className: 'admin-options' }, optionsOf(poll.id).map(o => {
-    const del = el('button', { type: 'button', className: 'icon-btn option-delete', textContent: '×', 'aria-label': `${o.label} 삭제` });
-    del.addEventListener('click', async () => {
-      if (!(await confirmDialog(`"${o.label}" 선택지를 삭제할까요? 이 선택지의 표도 함께 사라져요.`, '삭제'))) return;
-      adminAction(() => adminRpc('admin_delete_option', { p_option_id: o.id }), '선택지를 삭제했어요');
-    });
-    return el('li', { className: 'admin-option', dataset: { optionId: o.id } }, [el('span', { textContent: o.label }), del]);
-  }));
+  const opts = optionsOf(poll.id);
+  const options = el('ul', { className: 'admin-options' }, opts.map((o, i) => adminOptionRow(poll, o, i === 0, i === opts.length - 1)));
 
   const optInput = el('input', { className: 'input option-label-input', maxLength: 40, required: true, placeholder: '선택지 이름 (예: 3학년 2반 카페)', 'aria-label': '새 선택지' });
   const optForm = el('form', { className: 'admin-row' }, [
@@ -586,6 +583,52 @@ function adminPanel(poll, total) {
     el('div', { className: 'admin-actions' }, [qr, reset, del]),
     el('span', { className: 'poll-qr-url', textContent: url }),
   ]);
+}
+
+// 선택지 한 줄: [▲][▼][✏️][×]. ✏️를 누르면 그 줄이 입력칸 + 저장/취소로 바뀐다.
+function adminOptionRow(poll, o, isFirst, isLast) {
+  const li = el('li', { className: 'admin-option', dataset: { optionId: o.id } });
+  const iconBtn = (cls, text, label, disabled = false) =>
+    el('button', { type: 'button', className: `icon-btn ${cls}`, textContent: text, 'aria-label': `${o.label} ${label}`, disabled });
+
+  const showView = () => {
+    const up = iconBtn('icon-move option-up', '▲', '위로', isFirst);
+    const down = iconBtn('icon-move option-down', '▼', '아래로', isLast);
+    const edit = iconBtn('icon-move option-edit', '✏️', '이름 수정');
+    const del = iconBtn('option-delete', '×', '삭제');
+    const move = dir => adminAction(() => adminRpc('admin_move_option', { p_option_id: o.id, p_direction: dir }), '순서를 바꿨어요', null);
+    up.addEventListener('click', () => move(-1));
+    down.addEventListener('click', () => move(1));
+    edit.addEventListener('click', showEdit);
+    del.addEventListener('click', async () => {
+      if (!(await confirmDialog(`"${o.label}" 선택지를 삭제할까요? 이 선택지의 표도 함께 사라져요.`, '삭제'))) return;
+      adminAction(() => adminRpc('admin_delete_option', { p_option_id: o.id }), '선택지를 삭제했어요');
+    });
+    li.replaceChildren(el('span', { className: 'option-label', textContent: o.label }), up, down, edit, del);
+  };
+
+  const showEdit = () => {
+    const input = el('input', { className: 'input option-edit-input', value: o.label, maxLength: 40, required: true, 'aria-label': `${o.label} 새 이름` });
+    const save = el('button', { type: 'submit', className: 'btn btn-primary option-edit-save', textContent: '저장' });
+    const cancel = el('button', { type: 'button', className: 'btn btn-ghost option-edit-cancel', textContent: '취소' });
+    const form = el('form', { className: 'option-edit-form' }, [input, save, cancel]);
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      if (!input.value.trim()) { toast('이름을 입력해 주세요'); input.focus(); return; }
+      if (input.value.trim() === o.label) return showView();
+      adminAction(() => adminRpc('admin_update_option_label', { p_option_id: o.id, p_label: input.value }), '이름을 고쳤어요');
+    });
+    cancel.addEventListener('click', showView);
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); showView(); }
+    });
+    li.replaceChildren(form);
+    input.focus();
+    input.select();
+  };
+
+  showView();
+  return li;
 }
 
 function pollUrl(pollId) {

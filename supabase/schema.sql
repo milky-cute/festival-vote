@@ -32,9 +32,23 @@ create table if not exists public.options (
   id         uuid primary key default gen_random_uuid(),
   poll_id    uuid not null references public.polls(id) on delete cascade,
   label      text not null check (char_length(btrim(label)) between 1 and 40),
+  sort_order int,
   created_at timestamptz not null default now()
 );
 create index if not exists options_poll_id_idx on public.options(poll_id);
+
+-- 이전 버전에서 만든 DB에 "순서" 칸을 추가합니다. 기존 투표·선택지·표는 그대로 둡니다.
+alter table public.options add column if not exists sort_order int;
+-- 순서가 비어 있는 선택지에만 추가한 순서대로 번호를 채웁니다(이미 있는 번호는 건드리지 않음).
+with m as (
+  select poll_id, coalesce(max(sort_order), 0) as mx from public.options group by poll_id
+), n as (
+  select id, poll_id, row_number() over (partition by poll_id order by created_at, id) as rn
+  from public.options where sort_order is null
+)
+update public.options o set sort_order = m.mx + n.rn
+from n join m using (poll_id)
+where o.id = n.id;
 
 create table if not exists public.votes (
   id         bigint generated always as identity primary key,
@@ -158,8 +172,8 @@ begin
     from public.options o
     left join public.votes v on v.option_id = o.id
     where o.poll_id = p_poll_id
-    group by o.id, o.label, o.created_at
-    order by o.created_at;
+    group by o.id, o.label, o.sort_order, o.created_at
+    order by o.sort_order nulls last, o.created_at;
 end $$;
 
 -- ---------------------------------------------------------------------
@@ -229,8 +243,49 @@ declare
   v_id uuid;
 begin
   perform _require_pin(p_pin);
-  insert into options (poll_id, label) values (p_poll_id, btrim(p_label)) returning id into v_id;
+  insert into options (poll_id, label, sort_order)
+  values (p_poll_id, btrim(p_label),
+          (select coalesce(max(sort_order), 0) + 1 from options where poll_id = p_poll_id))
+  returning id into v_id;
   return v_id;
+end $$;
+
+create or replace function public.admin_update_option_label(p_pin text, p_option_id uuid, p_label text)
+returns void
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+begin
+  perform _require_pin(p_pin);
+  update options set label = btrim(p_label) where id = p_option_id;
+end $$;
+
+-- 선택지를 한 칸 위(-1) 또는 아래(+1)로 옮깁니다. 맨 끝이면 아무 일도 하지 않습니다.
+create or replace function public.admin_move_option(p_pin text, p_option_id uuid, p_direction int)
+returns void
+language plpgsql security definer
+set search_path = public, extensions
+as $$
+declare
+  v_poll  uuid;
+  v_pos   int;
+  v_other uuid;
+begin
+  perform _require_pin(p_pin);
+  if p_direction is null or p_direction not in (-1, 1) then return; end if;
+  select poll_id into v_poll from options where id = p_option_id;
+  if v_poll is null then return; end if;
+  perform 1 from polls where id = v_poll for update; -- 동시에 옮길 때 번호가 꼬이지 않게
+  -- 번호를 1..n으로 정리한 뒤 이웃과 맞바꿉니다.
+  update options o set sort_order = r.rn
+  from (select id, row_number() over (order by sort_order nulls last, created_at, id) as rn
+        from options where poll_id = v_poll) r
+  where o.id = r.id;
+  select sort_order into v_pos from options where id = p_option_id;
+  select id into v_other from options where poll_id = v_poll and sort_order = v_pos + p_direction;
+  if v_other is null then return; end if;
+  update options set sort_order = v_pos where id = v_other;
+  update options set sort_order = v_pos + p_direction where id = p_option_id;
 end $$;
 
 create or replace function public.admin_delete_option(p_pin text, p_option_id uuid)
@@ -285,6 +340,8 @@ begin
     'public.admin_delete_poll(text, uuid)',
     'public.admin_add_option(text, uuid, text)',
     'public.admin_delete_option(text, uuid)',
+    'public.admin_update_option_label(text, uuid, text)',
+    'public.admin_move_option(text, uuid, int)',
     'public.admin_reset_votes(text, uuid)',
     'public.admin_poll_totals(text)'
   ] loop
